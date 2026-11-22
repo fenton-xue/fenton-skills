@@ -50,7 +50,7 @@ Rnote 蒲公英接口前缀 `https://rnote.dev/api/v2/pgy`，全部 POST，Heade
 
 | 字段 | 取值 | 需要详情 |
 | --- | --- | --- |
-| 笔记标题 | 列表 `title` | 否 |
+| 笔记标题 | 列表 `title`；`--note` 时用详情 `title` | 否 |
 | 发布链接 | 详情 `noteLink`，带 `xsec_token` | 是 |
 | 发布时间 | 详情 `createTime`（精确到分钟）；无详情时用列表 `date`（只有日期） | 否（有详情更精确） |
 | 曝光量 | 详情 `impNum` | 是 |
@@ -61,6 +61,8 @@ Rnote 蒲公英接口前缀 `https://rnote.dev/api/v2/pgy`，全部 POST，Heade
 | 关注 | 详情 `followCnt`，按这篇笔记带来的涨粉数处理，接口文档没有说明含义 | 是 |
 
 总互动不含涨粉。接口自己返回的 `engageNum` 含涨粉，与这里的口径不同。
+
+`--note`（直接查某几篇）只调 `/note/detail`：详情里自带作者 `userId`、`name`（昵称）和 `title`，所以不用先找博主。要粉丝量、小红书号、报价时按作者 `userId` 调 `/blogger/detail`，要中位数、CPM 时调对应接口，同一作者只调一次。只要昵称、userId、主页链接时不额外调用。
 
 `--notes first` 的实现：先取列表第 1 页读 `total`，再取最后一页，取最后一条。共 2 次列表调用，不用拉全部。
 

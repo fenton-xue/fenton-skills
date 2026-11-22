@@ -1,9 +1,12 @@
 #!/usr/bin/env python3
 """采集：给一个小红书博主标识，经 Rnote 蒲公英接口取回指定字段，输出 JSON 数组。
 
-标识（--who）可以是：博主昵称、小红书号、24 位 userId、博主主页链接。
+两种入口，二选一：
+  --who   博主：昵称、小红书号、24 位 userId、博主主页链接。配合 --notes 取这个博主的哪些笔记
+  --note  单篇笔记：笔记链接或 24 位笔记 ID，可重复或逗号分隔。直接查这几篇，不用知道博主是谁；
+          作者由笔记详情接口返回，需要博主层字段时按作者再取
 字段（--fields）用规范名或常见别名，逗号分隔；默认是 13 个投放字段。只取需要的字段对应的接口，
-每次接口调用都按 Rnote 计费，所以只取需要的字段。含笔记层字段时必须用 --notes 指定取哪篇笔记。
+每次接口调用都按 Rnote 计费，所以只取需要的字段。用 --who 且含笔记层字段时，必须用 --notes 指定取哪篇笔记。
 
 只依赖标准库。API Key 走环境变量 RNOTE_API_KEY（或 --api-key）。
 """
@@ -141,11 +144,11 @@ def list_notes(api, uid, mode):
     return uniq[:want], total
 
 
-def note_values(api, n, want_detail):
+def note_values(api, n, want_detail, detail=None):
     v = {"笔记标题": n.get("title"), "发布时间": n.get("date"), "阅读量": n.get("readNum"),
          "点赞": n.get("likeNum"), "收藏": n.get("collectNum")}
-    if want_detail:
-        d = api.post("/note/detail", {"note_id": n["noteId"]})
+    if want_detail or detail is not None:
+        d = detail if detail is not None else api.post("/note/detail", {"note_id": n["noteId"]})
         v.update({
             "发布链接": d.get("noteLink"), "发布时间": d.get("createTime") or v["发布时间"],
             "曝光量": d.get("impNum"), "阅读量": d.get("readNum", v["阅读量"]),
@@ -185,21 +188,8 @@ def parse_fields(text):
     return out
 
 
-def run(a):
-    fields = parse_fields(a.fields)
-    mode = a.notes
-    if NOTE in {level_of(f) for f in fields} and mode is None:
-        raise Fail("字段里有笔记层字段，但没有指定取哪篇笔记。请用 --notes 指定：first=最早一篇 / latest=最新一篇 / all=全部 / 正整数=最新 N 篇；"
-                   "用户没说明时先问用户，不要自己选")
-    if mode is not None and mode not in ("first", "latest", "all") and not (mode.isdigit() and int(mode) > 0):
-        raise Fail("--notes 只能是 first / latest / all / 正整数")
-    key = a.api_key or os.environ.get("RNOTE_API_KEY")
-    if not key:
-        raise Fail("缺少 API Key：设置环境变量 RNOTE_API_KEY 或传 --api-key")
-    api = Api(key)
-    levels = {level_of(f) for f in fields}
-
-    uid, raw = find_profile(api, a.who)
+def blogger_base(api, uid, raw, levels, business, date_type):
+    """博主层、中位数层、成本层字段。raw 是已有的博主资料（没有就按需调 /blogger/detail）。"""
     base = {}
     if PROFILE in levels:
         if raw is None:
@@ -207,15 +197,104 @@ def run(a):
             raw.setdefault("userId", uid)
         base.update(profile_values(raw))
     if RATE in levels:
-        r = api.post("/blogger/notes-rate", {"user_id": uid, "business": a.business, "note_type": 3,
-                                             "date_type": a.date_type, "advertise_switch": 1})
+        r = api.post("/blogger/notes-rate", {"user_id": uid, "business": business, "note_type": 3,
+                                             "date_type": date_type, "advertise_switch": 1})
         base.update({k: num(r.get(v)) for k, v in RATE_KEYS.items()})
     if SUMMARY in levels:
-        r = api.post("/blogger/data-summary", {"user_id": uid, "business": a.business})
+        r = api.post("/blogger/data-summary", {"user_id": uid, "business": business})
         for k, v in SUMMARY_KEYS.items():
             x = num(r.get(v))
             # data-summary 的阅读单价单位是「分」：109.4 分 = 1.09 元，与 /blogger/list 的 1.10 元对得上
             base[k] = round(x / 100, 2) if k.endswith("阅读单价") and x is not None else x
+    return base
+
+
+NOTE_RE = r"/(?:explore|discovery/item)/(" + HEX24 + ")"
+# 笔记详情里自带作者的这几项，只要这些博主字段时不用再调 /blogger/detail
+AUTHOR_FIELDS = {"小红书昵称", "userId", "主页链接"}
+
+
+def parse_notes(items):
+    """--note 的值（可重复、可逗号分隔）-> 去重后的 24 位笔记 ID 列表。"""
+    out, bad = [], []
+    for it in items:
+        for t in re.split(r"[,，\s]+", it.strip()):
+            if not t:
+                continue
+            m = re.search(NOTE_RE, t) or re.fullmatch("(" + HEX24 + ")", t)
+            if not m:
+                bad.append(t)
+            elif m.group(1) not in out:
+                out.append(m.group(1))
+    if bad:
+        raise Fail(f"认不出的笔记: {bad}。请给笔记链接（.../explore/<24位ID>）或 24 位笔记 ID；"
+                   "xhslink.com 短链要先在浏览器打开，复制跳转后的完整链接")
+    if not out:
+        raise Fail("--note 没有给出笔记")
+    return out
+
+
+def run_notes(api, a, fields):
+    """单篇笔记查询：每篇调一次 /note/detail，需要博主层字段时按作者（每个作者一次）再取。"""
+    levels = {level_of(f) for f in fields}
+    need_profile_api = bool({f for f in fields if level_of(f) == PROFILE} - AUTHOR_FIELDS)
+    blogger_levels = (levels - {NOTE, PROFILE}) | ({PROFILE} if need_profile_api else set())
+    cache, records, failed = {}, [], []
+    ids = parse_notes(a.note)
+    for nid in ids:
+        try:
+            d = api.post("/note/detail", {"note_id": nid})
+        except Fail as e:
+            failed.append({"note_id": nid, "error": str(e)})
+            continue
+        uid = d.get("userId")
+        row = {"小红书昵称": d.get("name"), "userId": uid,
+               "主页链接": f"https://www.xiaohongshu.com/user/profile/{uid}" if uid else None}
+        if blogger_levels:
+            if not uid:
+                failed.append({"note_id": nid, "error": "笔记详情里没有作者 userId，博主层字段取不到"})
+            else:
+                if uid not in cache:
+                    cache[uid] = blogger_base(api, uid, None, blogger_levels, a.business, a.date_type)
+                row.update({k: v for k, v in cache[uid].items() if v is not None or k not in row})
+        row.update(note_values(api, {"noteId": nid, "title": d.get("title")}, True, detail=d))
+        if not row.get("发布链接"):
+            row["发布链接"] = f"https://www.xiaohongshu.com/explore/{nid}"
+        records.append({f: row.get(f) for f in fields})
+    if not records:
+        raise Fail("所有笔记都没查到: " + "; ".join(f"{x['note_id']} {x['error']}" for x in failed))
+    meta = {"notes": ids, "records": len(records), "api_calls": len(api.paths)}
+    if failed:
+        meta["failed_notes"] = failed
+        print("[提示] 有笔记没查到，见 failed_notes。可能是链接不对，或笔记不在蒲公英（博主没入驻、笔记已删除或不可见）",
+              file=sys.stderr)
+    return records, meta
+
+
+def run(a):
+    fields = parse_fields(a.fields)
+    if bool(a.who) == bool(a.note):
+        raise Fail("--who（博主）和 --note（单篇笔记）二选一，必须给一个")
+    key = a.api_key or os.environ.get("RNOTE_API_KEY")
+    if a.note:
+        if a.notes is not None:
+            raise Fail("--note 已经指定了笔记，不要再传 --notes")
+        if not key:
+            raise Fail("缺少 API Key：设置环境变量 RNOTE_API_KEY 或传 --api-key")
+        return run_notes(Api(key), a, fields)
+    mode = a.notes
+    if NOTE in {level_of(f) for f in fields} and mode is None:
+        raise Fail("字段里有笔记层字段，但没有指定取哪篇笔记。请用 --notes 指定：first=最早一篇 / latest=最新一篇 / all=全部 / 正整数=最新 N 篇；"
+                   "用户没说明时先问用户，不要自己选")
+    if mode is not None and mode not in ("first", "latest", "all") and not (mode.isdigit() and int(mode) > 0):
+        raise Fail("--notes 只能是 first / latest / all / 正整数")
+    if not key:
+        raise Fail("缺少 API Key：设置环境变量 RNOTE_API_KEY 或传 --api-key")
+    api = Api(key)
+    levels = {level_of(f) for f in fields}
+
+    uid, raw = find_profile(api, a.who)
+    base = blogger_base(api, uid, raw, levels, a.business, a.date_type)
 
     rows = [base]
     total = None
@@ -235,7 +314,9 @@ def run(a):
 
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    ap.add_argument("--who", required=True, help="昵称 / 小红书号 / userId / 主页链接")
+    ap.add_argument("--who", help="博主：昵称 / 小红书号 / userId / 主页链接。和 --note 二选一")
+    ap.add_argument("--note", action="append",
+                    help="单篇笔记：笔记链接或 24 位笔记 ID，可重复或逗号分隔。和 --who 二选一，不用再传 --notes")
     ap.add_argument("--fields", default="default", help="逗号分隔的字段名或别名；default=13 个投放字段")
     ap.add_argument("--notes",
                     help="取哪些笔记：first=最早一篇 / latest=最新一篇 / all=全部 / 正整数=最新 N 篇。"
