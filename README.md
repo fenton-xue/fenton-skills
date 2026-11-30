@@ -101,10 +101,18 @@ npx skills add https://github.com/fenton-xue/fenton-skills --skill testcase-gene
 
 ### test-dispatch
 
-测试工作流的调度员：对齐 ONES 看板与本地工单目录，按 `状态.md` 安排理解设计会话和执行会话，输出需要用户处理的清单。只能手动输入 `/test-dispatch` 触发。
+测试工作流的总调度：纳入用户点名的需求，为每个需求开出需求调度会话，汇总进度，输出需要用户处理的清单。只能手动输入 `/test-dispatch` 触发。
 
 ```bash
 npx skills add https://github.com/fenton-xue/fenton-skills --skill test-dispatch
+```
+
+### test-requirement
+
+测试工作流的需求调度：一个需求一个，连接设计会话和执行会话，处理需求变更、用例问题等来回返工，判断提测和排期。
+
+```bash
+npx skills add https://github.com/fenton-xue/fenton-skills --skill test-requirement
 ```
 
 ### test-design
@@ -113,6 +121,14 @@ npx skills add https://github.com/fenton-xue/fenton-skills --skill test-dispatch
 
 ```bash
 npx skills add https://github.com/fenton-xue/fenton-skills --skill test-design
+```
+
+### test-design-lite
+
+轻量测试设计会话，不参与调度：下载 ONES 需求、写需求理解与疑问清单，和用户对齐后写测试点或测试用例（二选一），review 通过后开新会话执行。
+
+```bash
+npx skills add https://github.com/fenton-xue/fenton-skills --skill test-design-lite
 ```
 
 ### test-execute
