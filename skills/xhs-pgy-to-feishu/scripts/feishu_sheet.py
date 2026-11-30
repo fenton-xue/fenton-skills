@@ -3,7 +3,7 @@
 
 环境变量：FEISHU_APP_ID、FEISHU_APP_SECRET；可选 FEISHU_SHARE_TO（create 时默认分享给谁）。
 
-子命令：
+子命令（增删改查）：
   check    检查凭证是否可用
   access   查机器人对这张表有没有编辑权限（只读）。没有则退出码 3，要先把机器人加为协作者
   inspect  读已有表格的表头，告诉你哪些表头认得、该取哪些字段（不写任何东西）。
@@ -14,16 +14,25 @@
   create   新建表格（表头 = 字段），写入数据，并分享给指定的人
   comments 把一篇笔记的评论写进「评论」工作表：左列帖子链接（合并单元格），右列每条评论一个单元格。
            表格里已有「评论」工作表就在末尾追加，没有就新建；--new-title 则连表格一起新建
+  read     查：读出子表里的数据行（带行号），可按 --where 筛选、--row 指定行。只读
+  update   改：改已有行。--set "列=值" 改指定行（--row / --where 选行），或 -i 数据按发布链接对上原行再改。
+           默认预览，输出 confirm 码；确认后带 --write --confirm <码> 才真正改
+  delete   删：删除整行（--row / --where 选行）。默认预览，带 --write --confirm <码> 才真正删
 
 写入护栏：
   1. 只往整张子表最后一个有内容的行之后的空白区写，不改已有单元格、不插行、不移动已有内容
   2. 写之前再读一遍目标区域，不是全空就中止
   3. fill 默认预览，必须 --write 才写；一次最多 --max-rows 行（默认 100）
-  4. 不删除、不清空，脚本里没有这类调用
-唯一放行改已有单元格的情况：用户选了 --on-duplicate update。此时只改发布链接重复的那几行、本次有数据的单元格，
-改之前重读发布链接列确认还是同一篇帖子，任何一行对不上就整体中止。
+  4. fill / create / comments 不删除、不清空
+改动已有内容只有三种情况，都要用户明确同意：
+  1. fill --on-duplicate update：只改发布链接重复的那几行、本次有数据的单元格，改之前重读发布链接确认还是同一篇帖子
+  2. update：只改选中的行和 --set 指定的列（-i 模式只改有数据的格）
+  3. delete：只删选中的整行
+update / delete 先预览，预览输出的 confirm 码是「选中的行号 + 这些行当前的内容 + 要做的改动」的指纹。
+真正执行时重新读表、重新算指纹，和 --confirm 对不上（行被别人改了、插了行、换了条件）就整体中止，什么都不动。
 """
 import argparse
+import hashlib
 import json
 import os
 import re
@@ -246,21 +255,36 @@ def load_records(path):
         rec = {}
         for k, v in r.items():
             f = resolve_field(k)
-            if f is None:
+            if f is None:  # 不在字段目录里：保留原键，写入时按表头原文对列（如「备注」），对不上就跳过
                 unknown.add(k)
+                rec[str(k).strip()] = v
             else:
                 rec[f] = v
         out.append(rec)
     return out, sorted(unknown)
 
 
+def extra_columns(hdr, fields, keys):
+    """数据里不在字段目录的键，和表里认不出的表头按原文（规范化后）相同时对上 -> {键: 列号}。"""
+    free = {}
+    for i, (h, f) in enumerate(zip(hdr, fields)):
+        if h and not f:
+            free.setdefault(norm(h), i)
+    return {k: free[norm(k)] for k in keys if k not in NAMES and norm(k) in free}
+
+
+def kind_safe(field):
+    return kind_of(field) if field in NAMES else "text"
+
+
 def to_cell(field, v):
-    """链接写成可点击超链接；ID 等文本保持字符串；数字保持数字。"""
+    """链接写成可点击超链接；ID 等文本保持字符串；数字保持数字。不在字段目录里的列（如「备注」）按原样写。"""
     if v is None or v == "":
         return ""
-    if kind_of(field) == "url":
+    k = kind_safe(field)
+    if k == "url":
         return {"type": "url", "text": str(v), "link": str(v)}
-    if kind_of(field) == "num":
+    if k == "num" or (field not in NAMES and isinstance(v, (int, float))):
         return v
     return str(v)
 
@@ -380,6 +404,7 @@ def fill(fs, sh, records, dry, max_rows=DEFAULT_MAX_ROWS, on_dup=None, hmap=None
         raise Fail("表格第一行没有表头")
     fields, colmap = match_headers(hdr, hmap)
     rec_fields = set().union(*[set(r) for r in records]) if records else set()
+    colmap = {**colmap, **extra_columns(hdr, fields, rec_fields)}
     use = [f for f in colmap if f in rec_fields]
     if not use:
         raise Fail(f"表头里没有任何字段能对上数据。表头: {hdr}；数据字段: {sorted(rec_fields)}")
@@ -400,7 +425,8 @@ def fill(fs, sh, records, dry, max_rows=DEFAULT_MAX_ROWS, on_dup=None, hmap=None
         "dry_run": dry, "written_fields": use,
         "ignored_fields_no_header": sorted(rec_fields - set(colmap)),
         "blank_columns_no_data": [f for f in colmap if f not in rec_fields],
-        "unmatched_headers": [h for h, f in zip(hdr, fields) if h and not f],
+        "unmatched_headers": [h for i, (h, f) in enumerate(zip(hdr, fields))
+                              if h and not f and i not in colmap.values()],
         "headers_mapped_by_map": [{"header": h, "field": f} for h, f in zip(hdr, fields)
                                   if h and f and norm(h) in (hmap or {})],
     }
@@ -766,6 +792,297 @@ def cmd_comments(a):
     return res
 
 
+# ---------- 查 / 改 / 删 ----------
+
+READ_LIMIT = 200          # read 默认最多返回多少行
+UPDATE_MAX_ROWS = 50      # update 一次最多改多少行
+DELETE_MAX_ROWS = 20      # delete 一次最多删多少行
+
+
+def resolve_col(name, hdr, fields):
+    """「列」可以是表头原文（如「备注」），也可以是字段名或别名（如「曝光」）。返回 0 基列号。"""
+    n = norm(name)
+    for i, h in enumerate(hdr):
+        if h and norm(h) == n:
+            return i
+    f = resolve_field(name)
+    if f:
+        for i, ff in enumerate(fields):
+            if ff == f:
+                return i
+    raise Fail(f"表里没有「{name.strip()}」这一列。表头: {[h for h in hdr if h]}")
+
+
+def split_kv(text, what):
+    """「列=值」/「列~值」-> (列, 运算, 值)。= 是等于，~ 是包含。"""
+    m = re.match(r"^(.*?)(=|~)(.*)$", text or "", re.S)
+    if not m or not m.group(1).strip():
+        raise Fail(f"{what} 的格式是 列=值（等于）或 列~值（包含），收到 {text!r}")
+    return m.group(1).strip(), m.group(2), m.group(3).strip()
+
+
+def parse_rows(items):
+    """--row 5 / --row 5,7 / --row 3-6（可重复）-> 排好序的行号列表。"""
+    out = set()
+    for it in items or []:
+        for part in re.split(r"[,，\s]+", it.strip()):
+            if not part:
+                continue
+            m = re.fullmatch(r"(\d+)(?:-(\d+))?", part)
+            if not m:
+                raise Fail(f"--row 只能是行号、逗号分隔或 3-6 这样的区间，收到 {part!r}")
+            a0, b0 = int(m.group(1)), int(m.group(2) or m.group(1))
+            if b0 < a0 or b0 - a0 > 5000:
+                raise Fail(f"行区间不对: {part}")
+            out.update(range(a0, b0 + 1))
+    return sorted(out)
+
+
+def sheet_width(sh, hdr):
+    return max(min(sh["cols"], MAX_SCAN_COLS), len(hdr), 1)
+
+
+def plain(c):
+    """读回的单元格 -> 文本或数字（数字保留，方便按数值比较）。"""
+    if isinstance(c, bool) or not isinstance(c, (int, float)):
+        return cell_text(c)
+    return c
+
+
+def read_rows(fs, sh, width, start, end):
+    """读第 start..end 行（含），返回 {行号: [单元格, ...]}，长度补齐到 width。"""
+    out, step, r = {}, max(1, SCAN_CELLS // width), start
+    while r <= end:
+        r2 = min(end, r + step - 1)
+        got = read_values(fs, sh, f"A{r}:{col_letter(width - 1)}{r2}")
+        for i in range(r2 - r + 1):
+            row = (got[i] if i < len(got) else None) or []
+            cells = [plain(c) for c in row][:width]
+            out[r + i] = cells + [""] * (width - len(cells))
+        r = r2 + 1
+    return out
+
+
+def row_filled(cells):
+    return any(str(c).strip() for c in cells)
+
+
+def cell_matches(field, cell, op, want):
+    """发布链接（或值像笔记链接/ID）按 24 位笔记 ID 比；数字按数值比；其余忽略空格和大小写，~ 表示包含。"""
+    got = str(cell)
+    if field == DUP_KEY or re.search(r"[0-9a-f]{24}", want):
+        a0, b0 = norm_key(DUP_KEY, got), norm_key(DUP_KEY, want)
+        return (b0 in a0) if op == "~" else (a0 == b0)
+    if isinstance(cell, (int, float)) and op == "=":
+        try:
+            return float(want.replace(",", "")) == float(cell)
+        except ValueError:
+            return False
+    a0, b0 = norm(got), norm(want)
+    return (b0 in a0) if op == "~" else (a0 == b0)
+
+
+def label(hdr, i):
+    return hdr[i] if i < len(hdr) and hdr[i] else f"(第{col_letter(i)}列)"
+
+
+def row_dict(hdr, cells):
+    """{表头: 值}，只放有内容的格，表头为空的列用列号代替。"""
+    return {label(hdr, i): c for i, c in enumerate(cells) if str(c).strip()}
+
+
+def select_rows(fs, sh, hdr, fields, a, need_target=True):
+    """按 --row / --where 选出数据行（不含表头行）。返回 ([(行号, 单元格)], 最后一个有内容的行号, 列宽)。"""
+    width = sheet_width(sh, hdr)
+    last = last_used_row(fs, sh, width)
+    rows = parse_rows(getattr(a, "row", None))
+    wheres = []
+    for w in getattr(a, "where", None) or []:
+        col, op, val = split_kv(w, "--where")
+        i = resolve_col(col, hdr, fields)
+        wheres.append((i, fields[i] if i < len(fields) else None, op, val))
+    if need_target and not rows and not wheres:
+        raise Fail("要指定改/删哪些行：--row 行号，或 --where 列=值。不确定行号时先用 read 查")
+    if 1 in rows:
+        raise Fail("第 1 行是表头，不能改也不能删")
+    if need_target and rows and rows[-1] > last:
+        raise Fail(f"第 {[r for r in rows if r > last]} 行是空行（表格最后一个有内容的行是 {last}）。"
+                   "往表尾加数据用 fill，不用 update / delete")
+    cand = [r for r in rows if r <= last] if rows else list(range(2, last + 1))
+    data = read_rows(fs, sh, width, cand[0], cand[-1]) if cand else {}
+    out = []
+    for r in cand:
+        cells = data.get(r, [""] * width)
+        if wheres and not all(cell_matches(f, cells[i], op, v) for i, f, op, v in wheres):
+            continue
+        if not rows and not row_filled(cells):
+            continue
+        out.append((r, cells))
+    return out, last, width
+
+
+def fingerprint(*parts):
+    raw = json.dumps(parts, ensure_ascii=False, sort_keys=True, default=str)
+    return hashlib.sha1(raw.encode("utf-8")).hexdigest()[:8]
+
+
+def check_confirm(a, code, what):
+    if not a.write:
+        return
+    if not a.confirm:
+        raise Fail(f"{what}必须先预览（不加 --write），把预览给用户确认后，再带 --write --confirm <预览里的 confirm> 运行")
+    if a.confirm != code:
+        raise Fail(f"--confirm {a.confirm} 和当前表格算出来的 {code} 对不上：预览之后表格被改过（有人编辑、插删了行），"
+                   "或这次的条件和预览时不一样。没有改动任何内容。请重新预览，再给用户确认")
+
+
+def open_target(a, for_write):
+    fs = Feishu()
+    ss = locate(fs, a)
+    acc = access_fields(fs, ss)
+    if for_write and acc["bot_can_edit"] is False:
+        raise NoAccess(NOACCESS_MSG)
+    sh = pick_sheet(fs, ss, a.sheet)
+    hdr = read_headers(fs, sh)
+    if not hdr:
+        raise Fail("表格第一行没有表头")
+    fields, _ = match_headers(hdr, parse_map(getattr(a, "map", None)))
+    fields += [None] * (len(hdr) - len(fields))
+    return fs, sh, hdr, fields, acc
+
+
+def cmd_read(a):
+    fs, sh, hdr, fields, acc = open_target(a, False)
+    sel, last, _ = select_rows(fs, sh, hdr, fields, a, need_target=False)
+    limit = a.limit or READ_LIMIT
+    return {
+        "spreadsheet_token": sh["ss"], "spreadsheet_title": sheet_title(fs, sh["ss"]), "sheet": sh["title"],
+        "sheets": [s["title"] for s in list_sheets(fs, sh["ss"]) if not s.get("hidden")],
+        "headers": [{"col": col_letter(i), "header": h, "field": f}
+                    for i, (h, f) in enumerate(zip(hdr, fields)) if h],
+        "last_row": last, "matched_rows": len(sel), "returned_rows": min(len(sel), limit),
+        "truncated": len(sel) > limit,
+        "rows": [{"row": r, "values": row_dict(hdr, cells)} for r, cells in sel[:limit]],
+        "bot_can_edit": acc["bot_can_edit"],
+    }
+
+
+def set_value(field, raw):
+    """--set 的值：数字列转成数字，链接列写成超链接，空字符串表示清空这一格。"""
+    if raw == "":
+        return ""
+    if field in NAMES and kind_of(field) == "num":
+        try:
+            f = float(raw.replace(",", ""))
+            return int(f) if f == int(f) else f
+        except ValueError:
+            raise Fail(f"「{field}」是数字列，值 {raw!r} 不是数字")
+    return to_cell(field, raw) if field in NAMES else raw
+
+
+def shown(v):
+    return cell_text(v) if isinstance(v, (dict, list)) else v
+
+
+def cmd_update(a):
+    if bool(a.set) == bool(a.input):
+        raise Fail("--set（直接给新值）和 -i（按发布链接对上数据）二选一")
+    fs, sh, hdr, fields, acc = open_target(a, a.write)
+    unmatched = []
+    if a.set:
+        sets = {}
+        for s_ in a.set:
+            col, op, val = split_kv(s_, "--set")
+            if op != "=":
+                raise Fail("--set 只能用 列=值")
+            i = resolve_col(col, hdr, fields)
+            sets[i] = set_value(fields[i], val)
+        sel, _, _ = select_rows(fs, sh, hdr, fields, a)
+        changes = [(r, cells, dict(sets)) for r, cells in sel]
+    else:
+        if a.row or a.where:
+            raise Fail("-i 模式按发布链接自动对行，不用 --row / --where")
+        records, _ = load_records(a.input)
+        _, colmap = match_headers(hdr, parse_map(a.map))
+        if DUP_KEY not in colmap:
+            raise Fail("表里没有「发布链接」列，没法按帖子对上原有行。请改用 --set 加 --row 指定行")
+        colmap = {**colmap, **extra_columns(hdr, fields, set().union(*[set(r) for r in records]))}
+        existing = find_existing(fs, sh, DUP_KEY, colmap[DUP_KEY])
+        width = sheet_width(sh, hdr)
+        targets = []
+        for r in records:
+            k = norm_key(DUP_KEY, r.get(DUP_KEY))
+            hit = existing.get(k, []) if k else []
+            if len(hit) != 1:
+                unmatched.append({"发布链接": r.get(DUP_KEY), "existing_rows": hit,
+                                  "reason": "数据里没有发布链接" if not k else
+                                  ("表里没有这篇帖子" if not hit else "这篇帖子在表里有多行，没法一对一更新")})
+                continue
+            sets = {colmap[f]: to_cell(f, v) for f, v in r.items()
+                    if f in colmap and f != DUP_KEY and v not in (None, "")}  # 没数据的格不动
+            targets.append((hit[0], sets))
+        if len({t for t, _ in targets}) != len(targets):
+            raise Fail("本次数据里有多条对应表里同一行，没法一对一更新")
+        data = {}
+        for rowno, _ in targets:
+            data.update(read_rows(fs, sh, width, rowno, rowno))
+        changes = [(rowno, data[rowno], sets) for rowno, sets in sorted(targets)]
+    changes = [c for c in changes if c[2]]
+    if not changes:
+        return {"status": "没有要改的行，什么都没改", "rows_to_update": 0, "unmatched_records": unmatched or None}
+    if len(changes) > a.max_rows:
+        raise Fail(f"本次要改 {len(changes)} 行，超过上限 --max-rows {a.max_rows}。先和用户确认范围，必要时缩小条件")
+
+    plan = [{"row": r, "changes": [{"col": col_letter(i), "header": label(hdr, i),
+                                    "old": cells[i] if i < len(cells) else "", "new": shown(v)}
+                                   for i, v in sorted(sets.items())]}
+            for r, cells, sets in changes]
+    code = fingerprint("update", sh["ss"], sh["sid"], [[r, cells] for r, cells, _ in changes],
+                       [[r, sorted((i, shown(v)) for i, v in s.items())] for r, _, s in changes])
+    check_confirm(a, code, "改动已有内容")
+    base = {"spreadsheet_title": sheet_title(fs, sh["ss"]), "sheet": sh["title"], "bot_can_edit": acc["bot_can_edit"],
+            "rows_to_update": len(changes), "plan": plan, "confirm": code}
+    if unmatched:
+        base["unmatched_records"] = unmatched
+        base["unmatched_hint"] = "这些数据没有改到任何行；表里没有的帖子要加进去，用 fill"
+    if not a.write:
+        return {**base, "dry_run": True,
+                "status": f"未改动（预览）。把 plan 里每行的旧值→新值给用户看，用户同意后加 --write --confirm {code}"}
+    ranges = []
+    for r, _, sets in changes:
+        for a0, b0 in runs(sets):
+            ranges.append({"range": f"{sh['sid']}!{col_letter(a0)}{r}:{col_letter(b0)}{r}",
+                           "values": [[sets[c] for c in range(a0, b0 + 1)]]})
+    for i in range(0, len(ranges), 100):
+        fs.call("POST", f"/open-apis/sheets/v2/spreadsheets/{sh['ss']}/values_batch_update",
+                {"valueRanges": ranges[i:i + 100]})
+    return {**base, "dry_run": False, "status": "已改动"}
+
+
+def cmd_delete(a):
+    fs, sh, hdr, fields, acc = open_target(a, a.write)
+    sel, _, _ = select_rows(fs, sh, hdr, fields, a)
+    if not sel:
+        return {"status": "没有符合条件的行，什么都没删", "count": 0}
+    if len(sel) > a.max_rows:
+        raise Fail(f"本次要删 {len(sel)} 行，超过上限 --max-rows {a.max_rows}。先和用户确认范围，必要时缩小条件")
+    code = fingerprint("delete", sh["ss"], sh["sid"], [[r, cells] for r, cells in sel])
+    check_confirm(a, code, "删除行")
+    base = {"spreadsheet_title": sheet_title(fs, sh["ss"]), "sheet": sh["title"], "bot_can_edit": acc["bot_can_edit"],
+            "rows_to_delete": [r for r, _ in sel], "count": len(sel),
+            "preview": [{"row": r, "values": row_dict(hdr, cells)} for r, cells in sel], "confirm": code,
+            "note": "删除整行后，下面的行会上移，行号会变；之后要再改/删，先重新 read"}
+    if not a.write:
+        return {**base, "dry_run": True,
+                "status": f"未删除（预览）。把 preview 给用户看，用户同意后加 --write --confirm {code}"}
+    deleted = 0
+    for a0, b0 in reversed(runs([r for r, _ in sel])):  # 从下往上删，上面的行号不受影响
+        d = fs.call("DELETE", f"/open-apis/sheets/v2/spreadsheets/{sh['ss']}/dimension_range",
+                    {"dimension": {"sheetId": sh["sid"], "majorDimension": "ROWS", "startIndex": a0, "endIndex": b0}})
+        deleted += d.get("delCount") or (b0 - a0 + 1)
+    return {**base, "dry_run": False, "status": "已删除", "deleted": deleted}
+
+
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     sub = ap.add_subparsers(dest="cmd", required=True)
@@ -808,12 +1125,38 @@ def main():
     p.add_argument("--folder-token", help="仅 --new-title 用：放进指定云空间文件夹")
     p.add_argument("--write", action="store_true", help="真正写入；不加则只预览，不改动表格")
     p.add_argument("--max-rows", type=int, default=COMMENT_MAX_ROWS, help=f"一次最多写多少条评论，默认 {COMMENT_MAX_ROWS}")
+    sel_help = ("选行条件：列=值（等于）或 列~值（包含），可重复（同时满足）。列可以是表头原文或字段名；"
+                "发布链接按 24 位笔记 ID 比，不管 xsec_token")
+    p = sub.add_parser("read", help="查：读出子表的数据行（带行号），只读")
+    target(p)
+    p.add_argument("--where", action="append", help=sel_help)
+    p.add_argument("--row", action="append", help="只看这些行：5 / 5,7 / 3-6")
+    p.add_argument("--limit", type=int, help=f"最多返回多少行，默认 {READ_LIMIT}")
+    p.add_argument("--map", action="append", help=map_help)
+    p = sub.add_parser("update", help="改：改已有行的指定列。默认预览，--write --confirm <码> 才改")
+    target(p)
+    p.add_argument("--set", action="append", help="列=新值，可重复；值留空（列=）表示清空这一格")
+    p.add_argument("--row", action="append", help="改哪些行：5 / 5,7 / 3-6")
+    p.add_argument("--where", action="append", help=sel_help)
+    p.add_argument("--input", "-i", help="xhs_fetch.py 的 JSON：按发布链接对上原有行，只改有数据的格；表里没有的帖子不会加")
+    p.add_argument("--map", action="append", help=map_help)
+    p.add_argument("--write", action="store_true", help="真正改动；不加则只预览")
+    p.add_argument("--confirm", help="预览输出的 confirm 码，--write 时必须带")
+    p.add_argument("--max-rows", type=int, default=UPDATE_MAX_ROWS, help=f"一次最多改多少行，默认 {UPDATE_MAX_ROWS}")
+    p = sub.add_parser("delete", help="删：删除整行。默认预览，--write --confirm <码> 才删")
+    target(p)
+    p.add_argument("--row", action="append", help="删哪些行：5 / 5,7 / 3-6")
+    p.add_argument("--where", action="append", help=sel_help)
+    p.add_argument("--map", action="append", help=map_help)
+    p.add_argument("--write", action="store_true", help="真正删除；不加则只预览")
+    p.add_argument("--confirm", help="预览输出的 confirm 码，--write 时必须带")
+    p.add_argument("--max-rows", type=int, default=DELETE_MAX_ROWS, help=f"一次最多删多少行，默认 {DELETE_MAX_ROWS}")
     a = ap.parse_args()
     for stream in (sys.stdout, sys.stderr, sys.stdin):
         stream.reconfigure(encoding="utf-8", errors="replace")
     try:
         res = {"check": cmd_check, "access": cmd_access, "inspect": cmd_inspect, "fill": cmd_fill, "create": cmd_create,
-               "comments": cmd_comments}[a.cmd](a)
+               "comments": cmd_comments, "read": cmd_read, "update": cmd_update, "delete": cmd_delete}[a.cmd](a)
     except NoAccess as e:
         print(f"[feishu_sheet] {e}", file=sys.stderr)
         return 3

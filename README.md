@@ -174,7 +174,7 @@ npx skills add https://github.com/fenton-xue/fenton-skills --skill pdf-page-visi
 
 ### xhs-pgy-to-feishu
 
-给一个小红书博主（昵称、小红书号、userId 或主页链接），经 Rnote 蒲公英接口查出投放数据（粉丝量、笔记的曝光/阅读/点赞/收藏/评论/转发、中位数、预估 CPM 等），并写入飞书电子表格；也可抓单篇笔记的评论，写入「评论」工作表。支持新建表格，或按用户已有表格的表头回填。写入有护栏（默认只写表尾空白区，帖子重复时先问更新还是追加）。需要配置 `RNOTE_API_KEY`、`FEISHU_APP_ID`、`FEISHU_APP_SECRET`，脚本只依赖 Python 3 标准库。
+给一个小红书博主（昵称、小红书号、userId 或主页链接），或直接给笔记链接，经 Rnote 蒲公英接口查出投放数据（粉丝量、笔记的曝光/阅读/点赞/收藏/评论/转发、中位数、预估 CPM 等），并写入飞书电子表格；也可抓单篇笔记的评论，写入「评论」工作表。飞书表格支持增删改查：新建表格、按已有表头回填、按条件查行、改指定格、删整行。写入有护栏（默认只写表尾空白区，帖子重复时先问更新还是追加；改和删先预览，用户确认后凭确认码执行）。需要配置 `RNOTE_API_KEY`、`FEISHU_APP_ID`、`FEISHU_APP_SECRET`，脚本只依赖 Python 3 标准库。
 
 ```bash
 npx skills add https://github.com/fenton-xue/fenton-skills --skill xhs-pgy-to-feishu
