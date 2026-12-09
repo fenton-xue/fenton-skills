@@ -1,6 +1,6 @@
 ---
-name: pptx
-description: Use this skill any time a .pptx file is involved as input or output — create, read, edit, combine, or split presentations, decks, and slides. Trigger on 'deck', 'slides', 'presentation', 'PPT', 'PowerPoint', or a .pptx filename. If a .pptx needs to be opened, created, or modified, use this skill.
+name: grok-pptx
+description: 只要涉及 .pptx 文件（作为输入或输出）就使用本 skill：创建、读取、编辑、合并或拆分演示文稿、幻灯片。出现“deck”“slides”“presentation”“PPT”“PowerPoint”或 .pptx 文件名时触发；需要打开、创建或修改 .pptx 时都用它。
 ---
 
 # PPTX Skill
