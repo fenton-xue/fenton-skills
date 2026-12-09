@@ -179,3 +179,11 @@ npx skills add https://github.com/fenton-xue/fenton-skills --skill pdf-page-visi
 ```bash
 npx skills add https://github.com/fenton-xue/fenton-skills --skill xhs-pgy-to-feishu
 ```
+
+### grok-pptx
+
+创建、读取、编辑、合并或拆分 .pptx 演示文稿；内置模板库（`template_taxonomy.json` 与 `templates/`）和创建、编辑两套流程文档。
+
+```bash
+npx skills add https://github.com/fenton-xue/fenton-skills --skill grok-pptx
+```
