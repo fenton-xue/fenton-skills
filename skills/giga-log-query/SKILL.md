@@ -111,3 +111,28 @@ python3 <skill_dir>/scripts/query_logs.py query \
 | `NEEDS_CONFIG` | `2` | `.env` 刚创建或缺少当前环境凭证；把 `env_path` 发给用户提醒填写后重试 |
 | `ENV_FORBIDDEN` / `ENV_NOT_PRE` / `NOT_FOUND` | `3` | 目标不在允许范围或目录中不存在；明确告知原因，不可绕过 |
 | `ENV_REQUIRED` / `TARGET_REQUIRED` / `AMBIGUOUS_TARGET` | `4` | 缺少环境/项目或匹配到多个目标；直接追问用户或把 `candidates` 列给用户选择 |
+
+## 新手指南与最佳实践
+
+当用户询问“怎么用”“有哪些用法”或首次上手时，直接按下面步骤和示例引导：
+
+### 首次使用 3 步
+
+1. 直接对 AI 说“帮我初始化日志查询配置”（或直接发起第一次查日志），脚本会在本机独立配置目录自动生成 `.env` 模板并返回完整路径。
+2. 打开 `.env` 填写需要用到的环境凭证（PRE 填研效通邮箱和密码，UAT 填 Kibana 账号和密码，只填其中一套也能单独使用）。
+3. 回到对话直接提问查日志即可，后续重装或更新 Skill 不会覆盖 `.env`。
+
+### 推荐提问示例（直接照着说）
+
+- **直接贴链接（最省事）**：“帮我查这个页面最近 30 分钟的 500 报错 `<粘贴 mp.oristand.com 或 tester.elk.orsd.tech 链接>`”
+- **按环境 + 服务查报错**：“查 UAT 的 `osjweb` 服务，找包含 `traceId: xxx` 的 ERROR 日志”
+- **不知道准确日志库名**：“帮我查一下 PRE 里包含 `ingress` 的日志库有哪些”
+- **PRE 统计分析（SLS SQL）**：“统计 PRE `alb_rd-k8s-ingress-hk-snapshot-outer` 最近 1 小时各 HTTP 状态码数量 Top 10”
+
+### 高效排障建议
+
+1. **提问自带环境与项目名**：一句话说清 `UAT` 还是 `PRE` 以及项目/服务关键词，可以省去一轮确认直接出结果。
+2. **先缩字段再看全文**：日志字段很多时，先用 `--fields` 只看核心列（如 PRE 用 `time,status,request_method,request_uri,request_time`，UAT 用 `@timestamp,level,traceId,ext_url,message`）快速定位异常，再按 `traceId` 拉完整上下文。
+3. **不确定时间就交给默认三档**：省略时间范围会自动按 `最近 1h → 今天 → 昨天+今天` 扩窗；若明确知道出问题的时间点，直接说明具体时间段会更快更准。
+4. **PRE 批量排查先聚合后明细**：遇到大量报错或慢请求时，先用 SLS SQL（如 `* | select status, count(*) as cnt group by status`）看整体分布，再锁定条件查单条原始日志。
+5. **切换项目或刚新增日志库时**：若目录搜不到新库，加 `--refresh-catalog`（或 `catalog --refresh`）立即刷新缓存。
