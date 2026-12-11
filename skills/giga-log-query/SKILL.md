@@ -120,4 +120,4 @@ python3 <skill_dir>/scripts/query_logs.py query \
   - PRE 需点开具体日志库再复制地址栏链接，确保链接中带有 `logstoreId=`（如 `https://mp.oristand.com/sls/viewLog?logstore=xxx&logstoreId=123456`），不要只贴首页链接。
   - UAT 需在 Kibana Discover 选中具体索引后再复制地址栏链接，确保链接中带有 `index:'<索引UUID>'`（如 `http://tester.elk.orsd.tech/app/discover?#/?...index:'88a543d0-...'...`）。
 - **按环境 + 服务查报错**：“查 UAT 的 `osjweb` 服务，找包含 `traceId: xxx` 的 ERROR 日志”
-- **不知道准确日志库名**：“帮我查一下 PRE 里包含 `ingress` 的日志库有哪些”
+- **按关键字定位相关日志**：“帮我查一下 PRE 环境 `order` 项目，根据关键字 `ORD20261211001` 定位一下相关日志”
