@@ -187,3 +187,11 @@ npx skills add https://github.com/fenton-xue/fenton-skills --skill xhs-pgy-to-fe
 ```bash
 npx skills add https://github.com/fenton-xue/fenton-skills --skill grok-pptx
 ```
+
+### giga-log-query
+
+通过纯 HTTP 接口统一查询 GIGA 预发环境（PRE，GIGA Monitor / 阿里云 SLS）与测试环境（UAT，Kibana / ELK）日志，零第三方依赖（仅 Python 3 标准库），支持跨平台独立 `.env` 凭证与 Token 缓存、`1h -> 今天 -> 昨天+今天` 三档自动扩窗及前置项目确认护栏，严禁 PROD。
+
+```bash
+npx skills add https://github.com/fenton-xue/fenton-skills --skill giga-log-query
+```
