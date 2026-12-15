@@ -38,13 +38,17 @@ MP_TOKEN_TTL_SEC = 3 * 60 * 60
 SLS_TOKEN_BUFFER_SEC = 120
 HTTP_TIMEOUT_SEC = 20
 
+PRE_PASSWORD_KEYS = ("PRE_GIGA_PASSWORD1", "PRE_GIGA_PASSWORD2")
+
 ENV_TEMPLATE = """# GIGA 日志查询凭证
 # 该文件位于用户独立配置目录，npx skills 更新时不会被覆盖，也不会提交到 git
 # 两套凭证互不阻塞，使用哪个环境就填写对应字段即可
 
 # PRE 预发环境：IT研效通 / GIGA Monitor（https://mp.oristand.com）
+# 支持配置 2 个交替使用的密码（至少填写其中 1 个，空值自动跳过；登录按 1 -> 2 顺序尝试）
 PRE_GIGA_USERNAME=
-PRE_GIGA_PASSWORD=
+PRE_GIGA_PASSWORD1=
+PRE_GIGA_PASSWORD2=
 
 # UAT 测试环境：Kibana / ELK（http://tester.elk.orsd.tech）
 UAT_ELK_USERNAME=
@@ -115,14 +119,59 @@ def parse_dotenv(env_path: Path) -> dict[str, str]:
     return data
 
 
-def load_env_creds(env: str) -> dict[str, str]:
+def get_pre_password_candidates(parsed: dict[str, str]) -> list[tuple[str, str]]:
+    candidates: list[tuple[str, str]] = []
+    seen: set[str] = set()
+    for key in PRE_PASSWORD_KEYS:
+        val = (os.environ.get(key) or parsed.get(key) or "").strip()
+        if not val or val in seen:
+            continue
+        seen.add(val)
+        candidates.append((key, val))
+    return candidates
+
+
+def is_pre_password_expired_error(msg: str) -> bool:
+    return "your password has expired" in (msg or "").lower()
+
+
+def load_env_creds(env: str) -> dict:
     env_path, created = ensure_env_file()
     parsed = parse_dotenv(env_path)
 
     if env == "pre":
-        user_key, pass_key = "PRE_GIGA_USERNAME", "PRE_GIGA_PASSWORD"
-        label = "PRE（研效通邮箱与密码）"
-    elif env == "uat":
+        username = (os.environ.get("PRE_GIGA_USERNAME") or parsed.get("PRE_GIGA_USERNAME") or "").strip()
+        password_candidates = get_pre_password_candidates(parsed)
+        missing = []
+        if not username:
+            missing.append("PRE_GIGA_USERNAME")
+        if not password_candidates:
+            missing.append("PRE_GIGA_PASSWORD1 (或 PRE_GIGA_PASSWORD2)")
+        if missing:
+            label = "PRE（研效通邮箱与密码，PRE_GIGA_PASSWORD1 / PRE_GIGA_PASSWORD2 至少填 1 个）"
+            emit(
+                {
+                    "status": "NEEDS_CONFIG",
+                    "env": env,
+                    "env_path": str(env_path),
+                    "created": created,
+                    "platform": sys.platform,
+                    "missing_fields": missing,
+                    "message": (
+                        f"已创建凭证模板文件 {env_path}，请先填写 {label}（{', '.join(missing)}）后再重新查询。"
+                        if created
+                        else f"配置文件 {env_path} 缺少 {label}（{', '.join(missing)}），请补全后再重新查询。"
+                    ),
+                },
+                2,
+            )
+        return {
+            "username": username,
+            "passwords": password_candidates,
+            "env_path": str(env_path),
+        }
+
+    if env == "uat":
         user_key, pass_key = "UAT_ELK_USERNAME", "UAT_ELK_PASSWORD"
         label = "UAT（Kibana 账号与密码）"
     else:
@@ -431,35 +480,66 @@ def casdoor_obfuscate_password(password: str, opener: urllib.request.OpenerDirec
 
 
 def pre_login_mp_token(creds: dict, cache: dict) -> str:
-    jar = http.cookiejar.CookieJar()
-    cookie_opener = urllib.request.build_opener(urllib.request.HTTPCookieProcessor(jar))
+    candidates: list[tuple[str, str]] = creds.get("passwords") or []
+    if not candidates:
+        raise RuntimeError("未配置有效的 PRE 登录密码（PRE_GIGA_PASSWORD1 / PRE_GIGA_PASSWORD2）。")
 
-    # Step 0: 获取组织密码混淆配置（如 AES-128-CBC）并对密码编码
-    encoded_password = casdoor_obfuscate_password(creds["password"], cookie_opener)
+    cookie_opener: urllib.request.OpenerDirector | None = None
+    attempt_errors: list[str] = []
 
-    # Step 1: 登录 IT研效通 (GIGA-B2B)
-    login_body = json.dumps(
-        {
-            "application": "GIGA-B2B",
-            "organization": "GIGACLOUD",
-            "username": creds["username"],
-            "password": encoded_password,
-            "autoSignin": True,
-            "language": "",
-            "signinMethod": "Password",
-            "type": "login",
-        }
-    ).encode("utf-8")
-    st, _, raw = http_request(
-        f"{ITDW_ORIGIN}/api/login",
-        method="POST",
-        headers={"Content-Type": "application/json", "Accept": "application/json"},
-        body=login_body,
-        opener=cookie_opener,
-    )
-    j = json.loads(raw.decode("utf-8", "replace")) if raw else {}
-    if st != 200 or j.get("status") != "ok":
-        raise RuntimeError(f"研效通登录失败 (HTTP {st}): {j.get('msg') or raw.decode('utf-8', 'replace')[:200]}")
+    for pwd_key, password in candidates:
+        jar = http.cookiejar.CookieJar()
+        opener = urllib.request.build_opener(urllib.request.HTTPCookieProcessor(jar))
+
+        # Step 0: 获取组织密码混淆配置（如 AES-128-CBC）并对密码编码
+        encoded_password = casdoor_obfuscate_password(password, opener)
+
+        # Step 1: 登录 IT研效通 (GIGA-B2B)
+        login_body = json.dumps(
+            {
+                "application": "GIGA-B2B",
+                "organization": "GIGACLOUD",
+                "username": creds["username"],
+                "password": encoded_password,
+                "autoSignin": True,
+                "language": "",
+                "signinMethod": "Password",
+                "type": "login",
+            }
+        ).encode("utf-8")
+        st, _, raw = http_request(
+            f"{ITDW_ORIGIN}/api/login",
+            method="POST",
+            headers={"Content-Type": "application/json", "Accept": "application/json"},
+            body=login_body,
+            opener=opener,
+        )
+        raw_text = raw.decode("utf-8", "replace") if raw else ""
+        try:
+            j = json.loads(raw_text) if raw_text else {}
+        except json.JSONDecodeError:
+            j = {}
+        if not isinstance(j, dict):
+            j = {}
+
+        if st == 200 and j.get("status") == "ok":
+            cookie_opener = opener
+            break
+
+        err_detail = str(j.get("msg") or raw_text[:200] or "unknown error")
+        if is_pre_password_expired_error(f"{err_detail} {raw_text}"):
+            raise RuntimeError(
+                f"研效通登录失败 [{pwd_key}] (HTTP {st}): {err_detail}。"
+                "该密码正确但已过期，已停止尝试其他备用密码，请先前往研效通重置密码。"
+            )
+        attempt_errors.append(f"[{pwd_key}] HTTP {st}: {err_detail}")
+
+    if cookie_opener is None:
+        if len(attempt_errors) == 1:
+            raise RuntimeError(f"研效通登录失败 {attempt_errors[0]}")
+        raise RuntimeError(
+            f"研效通登录失败（已依次尝试 {len(attempt_errors)} 个密码）：" + "；".join(attempt_errors)
+        )
 
     # Step 2: 换取 GIGA-MP OAuth code
     qs = urllib.parse.urlencode(
@@ -984,8 +1064,14 @@ def uat_execute_query(
 def handle_init() -> None:
     env_path, created = ensure_env_file()
     parsed = parse_dotenv(env_path)
-    pre_ready = bool((os.environ.get("PRE_GIGA_USERNAME") or parsed.get("PRE_GIGA_USERNAME")) and (os.environ.get("PRE_GIGA_PASSWORD") or parsed.get("PRE_GIGA_PASSWORD")))
-    uat_ready = bool((os.environ.get("UAT_ELK_USERNAME") or parsed.get("UAT_ELK_USERNAME")) and (os.environ.get("UAT_ELK_PASSWORD") or parsed.get("UAT_ELK_PASSWORD")))
+    pre_ready = bool(
+        (os.environ.get("PRE_GIGA_USERNAME") or parsed.get("PRE_GIGA_USERNAME") or "").strip()
+        and get_pre_password_candidates(parsed)
+    )
+    uat_ready = bool(
+        (os.environ.get("UAT_ELK_USERNAME") or parsed.get("UAT_ELK_USERNAME") or "").strip()
+        and (os.environ.get("UAT_ELK_PASSWORD") or parsed.get("UAT_ELK_PASSWORD") or "").strip()
+    )
     _, _, cache_path = get_paths()
     emit(
         {

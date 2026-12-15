@@ -25,6 +25,7 @@ description: 通过纯 HTTP 接口查询 GIGA 预发环境（PRE，GIGA Monitor 
   - **macOS / Linux**：`~/.config/giga-log-query/.env`
   - **Windows**：`%APPDATA%\giga-log-query\.env`
 - 首次使用或当前目标环境凭证为空时，脚本会自动创建带注释的 `.env` 模板并返回 `status: "NEEDS_CONFIG"` 与 `env_path`。看到该状态后立即停止，把 `env_path` 发给用户提醒填写对应环境账号密码（PRE 与 UAT 凭证独立，只填哪套就能用哪套）。
+- **PRE 双密码交替机制**：支持配置 `PRE_GIGA_PASSWORD1` 和 `PRE_GIGA_PASSWORD2`，至少填写其中 1 个，空值自动跳过；登录时按 `1 -> 2` 顺序尝试。若接口返回密码已过期提示（`Your password has expired. Please reset your password by clicking "Forgot password"`），脚本会立即停止尝试备用密码并报错，此时应直接提醒用户前往研效通重置密码。
 
 ## 默认时间范围与递进规则
 
