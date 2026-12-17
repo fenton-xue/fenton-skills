@@ -195,3 +195,11 @@ npx skills add https://github.com/fenton-xue/fenton-skills --skill grok-pptx
 ```bash
 npx skills add https://github.com/fenton-xue/fenton-skills --skill giga-log-query
 ```
+
+### giga-xxl-job
+
+查询 GIGA UAT、PRE 香港和 PRE 深圳的 XXL-JOB 任务，按需手动执行一次并回查调度结果。三个站点分别配置账号密码，与 giga-log-query 共用本地 `.env`。
+
+```bash
+npx skills add https://github.com/fenton-xue/fenton-skills --skill giga-xxl-job
+```

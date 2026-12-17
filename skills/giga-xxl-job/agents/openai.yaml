@@ -1,0 +1,4 @@
+interface:
+  display_name: "GIGA XXL-JOB"
+  short_description: "查询 UAT 和 PRE 的 XXL-JOB 任务，执行一次并核对调度结果"
+  default_prompt: "用 $giga-xxl-job 查询 PRE 两个站点的 QC 定时任务。"
